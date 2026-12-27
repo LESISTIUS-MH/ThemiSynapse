@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="./assets/themisynapse-banner.png" alt="ThemiSynapse — Belgisch Rechten Vak-Brein" width="100%" />
+</p>
+
 # ThemiSynapse
 
 **Van ruwe cursusmap (`INBOX/`) naar een 100% offline Belgisch Rechten Vak-Brein + complete studie-suite.**

@@ -1,0 +1,632 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ThemiSynapse — 3D Sculptural Synapse (WebGL2 SDF Raymarcher)</title>
+<style>
+  :root {
+    --bg-dark: #0b0c10;
+    --bg-light: #efeae2;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%; height: 100%; overflow: hidden;
+    background: var(--bg-light);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI Variable", "Segoe UI", Inter, system-ui, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  #gl {
+    position: fixed; inset: 0; width: 100%; height: 100%;
+    display: block; cursor: grab;
+  }
+  #gl:active { cursor: grabbing; }
+
+  #brand {
+    position: fixed;
+    right: 6.2%;
+    top: 50%;
+    transform: translateY(-50%);
+    pointer-events: none;
+    user-select: none;
+    z-index: 10;
+    transition: opacity 0.25s ease;
+  }
+  #brand h1 {
+    font-size: clamp(36px, 5.2vw, 72px);
+    font-weight: 800;
+    letter-spacing: -0.035em;
+    line-height: 1.0;
+    color: #141418;
+  }
+  #brand h1 .syn { color: #a61222; }
+  #brand .sub {
+    margin-top: 14px;
+    font-size: clamp(11px, 1.3vw, 17px);
+    font-weight: 600;
+    letter-spacing: 0.24em;
+    text-transform: uppercase;
+    color: rgba(20, 20, 24, 0.62);
+  }
+  #brand .ribbon {
+    margin-top: 18px;
+    display: flex;
+    width: 100%;
+    height: 4px;
+    border-radius: 2px;
+    overflow: hidden;
+  }
+  #brand .ribbon span { flex: 1; }
+  #brand .ribbon .r { background: #a61222; }
+  #brand .ribbon .b { background: #141418; }
+
+  body.dark-studio { background: var(--bg-dark); }
+  body.dark-studio #brand h1 { color: #f6f6f8; }
+  body.dark-studio #brand h1 .syn { color: #d92638; }
+  body.dark-studio #brand .sub { color: rgba(240, 241, 246, 0.64); }
+  body.dark-studio #brand .ribbon .b { background: #070709; border-top: 1px solid rgba(255,255,255,0.12); border-bottom: 1px solid rgba(255,255,255,0.12); }
+
+  #hud {
+    position: fixed;
+    left: 20px; bottom: 20px;
+    display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+    padding: 8px 10px;
+    border-radius: 14px;
+    background: rgba(20, 20, 24, 0.82);
+    backdrop-filter: blur(12px);
+    border: 1px solid rgba(255,255,255,0.12);
+    color: #f4f4f6;
+    z-index: 20;
+    box-shadow: 0 10px 28px rgba(0,0,0,0.22);
+  }
+  #hud button {
+    appearance: none;
+    border: 1px solid rgba(255,255,255,0.14);
+    background: rgba(255,255,255,0.07);
+    color: #f4f4f6;
+    font: 600 12px/1 system-ui, sans-serif;
+    padding: 8px 12px;
+    border-radius: 8px;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  #hud button:hover { background: rgba(255,255,255,0.16); }
+  #hud button.active { background: rgba(166, 18, 34, 0.6); border-color: rgba(220, 48, 66, 0.8); }
+  #hud .hint { font-size: 11px; opacity: 0.7; padding: 0 6px; }
+
+  body.banner-mode #hud { display: none !important; }
+  body.banner-mode #gl { cursor: default; }
+  body.hide-text #brand { opacity: 0; }
+</style>
+</head>
+<body>
+<canvas id="gl"></canvas>
+
+<div id="brand">
+  <h1>Themi<span class="syn">Synapse</span></h1>
+  <div class="sub">BELGISCH RECHTEN VAK-BREIN</div>
+  <div class="ribbon" aria-hidden="true">
+    <span class="r"></span><span class="b"></span><span class="r"></span>
+  </div>
+</div>
+
+<div id="hud">
+  <button id="btn-banner" class="active">Banner View</button>
+  <button id="btn-center">3D Inspect</button>
+  <button id="btn-theme" class="active">Light Studio</button>
+  <button id="btn-text" class="active">Tekst</button>
+  <button id="btn-export">Export PNG</button>
+  <span class="hint">Sleep = 3D draaien · Scroll = zoom</span>
+</div>
+
+<script>
+(() => {
+  const params = new URLSearchParams(location.search);
+  const IS_BANNER = params.get('banner') === '1';
+  const START_DARK = params.get('theme') !== 'light';
+  if (IS_BANNER) document.body.classList.add('banner-mode');
+  if (START_DARK) document.body.classList.add('dark-studio');
+
+  const canvas = document.getElementById('gl');
+  const gl = canvas.getContext('webgl2', { antialias: true, preserveDrawingBuffer: true });
+  if (!gl) { document.body.innerHTML = '<p style="padding:2rem">WebGL2 niet ondersteund.</p>'; return; }
+
+  // =========================================================================
+  // TRUE 3D ORGANIC RADIAL SYNAPSE / NEURON SKELETON (matching reference silhouette!)
+  // Each segment: [ax, ay, az, rA,  bx, by, bz, rB] — smoothly blended in 3D via smin!
+  // Plus rounded synaptic terminal bulbs at branch tips for organic coral-neuron feel.
+  // =========================================================================
+  const SEGS = [];
+  const BULBS = [];
+
+  function addCurve(pts, radii, bulbTip = 0) {
+    for (let i = 0; i < pts.length - 1; i++) {
+      const a = pts[i], b = pts[i + 1];
+      SEGS.push([a[0], a[1], a[2], radii[i], b[0], b[1], b[2], radii[i + 1]]);
+    }
+    if (bulbTip > 0) {
+      const t = pts[pts.length - 1];
+      BULBS.push([t[0], t[1], t[2], bulbTip]);
+    }
+  }
+
+  // Central sculpted organic soma core (sleek, balanced like the reference)
+  BULBS.push([0.04, 0.01, 0.02, 0.145]);
+  BULBS.push([-0.05, -0.02, -0.01, 0.115]);
+
+  // Helper to scale branch thicknesses cleanly so the silhouette stays slender & airy
+  function addSlender(pts, radii, bulbTip = 0) {
+    addCurve(pts, radii.map(r => r * 0.68), bulbTip * 0.72);
+  }
+
+  // 1. TOP-LEFT MAIN BRANCH (11 o'clock -> curves up-left, forks twice)
+  addSlender([[0.02,0.07,0.02], [-0.07,0.34,0.05], [-0.23,0.59,0.03], [-0.36,0.80,-0.02]], [0.105,0.080,0.056,0.036], 0.054);
+  addSlender([[-0.23,0.59,0.03], [-0.47,0.69,0.07], [-0.64,0.77,0.04]], [0.055,0.042,0.030], 0.048);
+  addSlender([[-0.07,0.34,0.05], [-0.29,0.42,-0.07], [-0.43,0.48,-0.10]], [0.066,0.046,0.034], 0.052);
+
+  // 2. TOP / 12-1 O'CLOCK BRANCH (iconic crown bifurcation)
+  addSlender([[0.05,0.09,0.02], [0.08,0.38,-0.04], [0.04,0.65,0.03], [-0.06,0.89,0.05]], [0.100,0.076,0.054,0.036], 0.062);
+  addSlender([[0.04,0.65,0.03], [0.22,0.74,0.07], [0.38,0.85,0.03]], [0.054,0.042,0.030], 0.052);
+  addSlender([[0.22,0.74,0.07], [0.16,0.85,-0.04]], [0.040,0.028], 0.040);
+
+  // 3. TOP-RIGHT BRANCH (2 o'clock -> graceful sweep + triple fork)
+  addSlender([[0.10,0.05,0.01], [0.34,0.24,0.06], [0.56,0.42,0.03], [0.78,0.57,-0.04]], [0.100,0.075,0.052,0.034], 0.048);
+  addSlender([[0.34,0.24,0.06], [0.43,0.51,-0.06], [0.59,0.69,-0.09]], [0.066,0.048,0.032], 0.044);
+  addSlender([[0.56,0.42,0.03], [0.75,0.34,0.08], [0.90,0.28,0.05]], [0.052,0.040,0.028], 0.046);
+  addSlender([[0.75,0.34,0.08], [0.84,0.49,-0.02]], [0.038,0.026], 0.038);
+
+  // 4. RIGHT / 3-4 O'CLOCK BRANCH (sweeping right + upper/lower synaptic knobs)
+  addSlender([[0.10,-0.02,0.01], [0.38,-0.06,-0.05], [0.65,-0.04,0.04], [0.94,-0.02,0.06]], [0.100,0.076,0.052,0.032], 0.050);
+  addSlender([[0.38,-0.06,-0.05], [0.52,0.12,0.09], [0.65,0.18,0.11]], [0.062,0.046,0.034], 0.056);
+  addSlender([[0.57,-0.05,0.01], [0.73,-0.22,-0.07], [0.89,-0.35,-0.04]], [0.054,0.040,0.028], 0.042);
+
+  // 5. BOTTOM-RIGHT BRANCH (5 o'clock -> curves downward-right with rounded forks)
+  addSlender([[0.05,-0.07,0.01], [0.22,-0.32,0.05], [0.40,-0.55,0.02], [0.59,-0.68,-0.04]], [0.100,0.076,0.054,0.036], 0.050);
+  addSlender([[0.22,-0.32,0.05], [0.47,-0.39,-0.07], [0.69,-0.47,-0.09]], [0.064,0.044,0.030], 0.046);
+  addSlender([[0.40,-0.55,0.02], [0.38,-0.73,0.08], [0.45,-0.86,0.05]], [0.050,0.040,0.030], 0.052);
+  addSlender([[0.22,-0.32,0.05], [0.16,-0.55,-0.08], [0.14,-0.75,-0.05]], [0.058,0.040,0.028], 0.044);
+
+  // 6. BOTTOM / 6-7 O'CLOCK BRANCH (iconic drooping bifurcating roots)
+  addSlender([[-0.02,-0.09,0.01], [-0.08,-0.38,-0.04], [-0.02,-0.65,0.04], [-0.10,-0.90,0.02]], [0.100,0.076,0.054,0.036], 0.054);
+  addSlender([[-0.02,-0.65,0.04], [0.12,-0.79,-0.04], [0.23,-0.88,-0.02]], [0.050,0.036,0.026], 0.038);
+  addSlender([[-0.08,-0.38,-0.04], [-0.28,-0.55,0.06], [-0.41,-0.76,0.03]], [0.064,0.048,0.032], 0.046);
+  addSlender([[-0.28,-0.55,0.06], [-0.47,-0.53,-0.06]], [0.044,0.030], 0.044);
+
+  // 7. BOTTOM-LEFT SWEEPING ARC BRANCH (signature organic asymmetry from reference!)
+  addSlender([[-0.20,-0.25,0.06], [-0.45,-0.37,0.05], [-0.67,-0.57,-0.04], [-0.84,-0.66,-0.07]], [0.054,0.050,0.040,0.028], 0.040);
+  addSlender([[-0.57,-0.47,0.02], [-0.55,-0.73,0.07], [-0.57,-0.86,0.05]], [0.044,0.034,0.025], 0.036);
+  BULBS.push([-0.20, -0.25, 0.06, 0.046]); // rounded proximal terminal knob!
+
+  // 8. LEFT / 8-9-10 O'CLOCK BRANCHES (bold sweeping dendrites with bulbous tips)
+  addSlender([[-0.07,-0.02,0.01], [-0.36,-0.04,-0.04], [-0.65,0.04,0.04], [-0.92,0.14,0.02]], [0.104,0.078,0.056,0.036], 0.054);
+  addSlender([[-0.65,0.04,0.04], [-0.77,0.22,-0.06], [-0.90,0.35,-0.03]], [0.054,0.040,0.030], 0.050);
+  addSlender([[-0.65,0.04,0.04], [-0.77,-0.10,0.08], [-0.94,-0.15,0.05]], [0.050,0.038,0.028], 0.044);
+  addSlender([[-0.36,-0.04,-0.04], [-0.57,-0.21,-0.07], [-0.79,-0.29,-0.03]], [0.064,0.048,0.032], 0.044);
+  addSlender([[-0.36,-0.04,-0.04], [-0.55,0.24,0.08], [-0.75,0.45,0.05]], [0.062,0.048,0.034], 0.052);
+  addSlender([[-0.55,0.24,0.08], [-0.67,0.35,-0.07]], [0.042,0.030], 0.044);
+
+  const MAX_SEGS = 80;
+  const MAX_BULBS = 36;
+  const segAData = new Float32Array(MAX_SEGS * 4);
+  const segBData = new Float32Array(MAX_SEGS * 4);
+  const bulbData = new Float32Array(MAX_BULBS * 4);
+
+  SEGS.forEach((s, i) => {
+    segAData.set([s[0], s[1], s[2], s[3]], i * 4);
+    segBData.set([s[4], s[5], s[6], s[7]], i * 4);
+  });
+  BULBS.forEach((b, i) => {
+    bulbData.set([b[0], b[1], b[2], b[3]], i * 4);
+  });
+
+  const vertSrc = `#version 300 es
+  in vec2 aPos;
+  out vec2 vUv;
+  void main() {
+    vUv = aPos * 0.5 + 0.5;
+    gl_Position = vec4(aPos, 0.0, 1.0);
+  }`;
+
+  const fragSrc = `#version 300 es
+  precision highp float;
+  in vec2 vUv;
+  out vec4 outColor;
+
+  uniform vec2 uRes;
+  uniform float uTime;
+  uniform float uYaw;
+  uniform float uPitch;
+  uniform float uZoom;
+  uniform float uOffsetX;
+  uniform float uDarkMode;
+  uniform int uSegCount;
+  uniform int uBulbCount;
+  uniform vec4 uSegA[${MAX_SEGS}];
+  uniform vec4 uSegB[${MAX_SEGS}];
+  uniform vec4 uBulb[${MAX_BULBS}];
+
+  float smin(float a, float b, float k) {
+    float h = max(k - abs(a - b), 0.0) / k;
+    return min(a, b) - h * h * k * 0.25;
+  }
+
+  // Ultra-fast tapered capsule SDF (6x faster than exact round-cone, visually identical after smin!)
+  float sdTaperedCapsule(vec3 p, vec3 a, vec3 b, float r1, float r2) {
+    vec3 pa = p - a, ba = b - a;
+    float h = clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0);
+    return length(pa - ba * h) - mix(r1, r2, h);
+  }
+
+  mat2 rot(float a) {
+    float c = cos(a), s = sin(a);
+    return mat2(c, -s, s, c);
+  }
+
+  vec3 toModel(vec3 p) {
+    p.x -= uOffsetX;
+    p.yz *= rot(uPitch);
+    p.xz *= rot(uYaw);
+    return p;
+  }
+
+  float mapNeuron(vec3 p) {
+    float bound = length(p) - 1.24;
+    if (bound > 0.25) return bound;
+
+    float d = 1e5;
+    for (int i = 0; i < ${MAX_SEGS}; i++) {
+      if (i >= uSegCount) break;
+      vec4 a = uSegA[i];
+      vec4 b = uSegB[i];
+      d = smin(d, sdTaperedCapsule(p, a.xyz, b.xyz, a.w, b.w), 0.062);
+    }
+    for (int i = 0; i < ${MAX_BULBS}; i++) {
+      if (i >= uBulbCount) break;
+      vec4 b = uBulb[i];
+      d = smin(d, length(p - b.xyz) - b.w, 0.048);
+    }
+    return d;
+  }
+
+  float mapWorld(vec3 wp) {
+    return mapNeuron(toModel(wp));
+  }
+
+  vec3 calcNormal(vec3 wp) {
+    vec2 e = vec2(0.0018, -0.0018);
+    return normalize(
+      e.xyy * mapWorld(wp + e.xyy) +
+      e.yyx * mapWorld(wp + e.yyx) +
+      e.yxy * mapWorld(wp + e.yxy) +
+      e.xxx * mapWorld(wp + e.xxx)
+    );
+  }
+
+  float calcAO(vec3 pos, vec3 nor) {
+    float occ = 0.0;
+    float sca = 1.0;
+    for (int i = 0; i < 4; i++) {
+      float h = 0.025 + 0.095 * float(i) / 3.0;
+      float d = mapWorld(pos + h * nor);
+      occ += (h - d) * sca;
+      sca *= 0.72;
+    }
+    return clamp(1.0 - 2.3 * occ, 0.0, 1.0);
+  }
+
+  vec2 intersectSphere(vec3 ro, vec3 rd, vec3 ce, float ra) {
+    vec3 oc = ro - ce;
+    float b = dot(oc, rd);
+    float c = dot(oc, oc) - ra * ra;
+    float h = b * b - c;
+    if (h < 0.0) return vec2(-1.0);
+    h = sqrt(h);
+    return vec2(-b - h, -b + h);
+  }
+
+  float calcSoftShadow(vec3 ro, vec3 rd, float mint, float maxt, float k) {
+    vec2 sp = intersectSphere(ro, rd, vec3(uOffsetX, 0.0, 0.0), 1.24);
+    if (sp.y < mint) return 1.0;
+    float res = 1.0;
+    float t = max(mint, sp.x);
+    float tEnd = min(maxt, sp.y);
+    for (int i = 0; i < 10; i++) {
+      float h = mapWorld(ro + rd * t);
+      if (h < 0.002) return 0.0;
+      res = min(res, k * h / t);
+      t += clamp(h, 0.04, 0.22);
+      if (t > tEnd) break;
+    }
+    return clamp(res, 0.0, 1.0);
+  }
+
+  // Procedural Studio HDR Environment Reflection (Cycles softbox feel)
+  vec3 sampleStudioEnv(vec3 r) {
+    float up = clamp(r.y * 0.5 + 0.5, 0.0, 1.0);
+    vec3 base = mix(
+      mix(vec3(0.24, 0.22, 0.21), vec3(0.95, 0.93, 0.90), up),
+      mix(vec3(0.04, 0.04, 0.05), vec3(0.18, 0.19, 0.23), up),
+      uDarkMode
+    );
+    // Overhead softbox ribbon
+    float box1 = smoothstep(0.62, 0.92, dot(r, normalize(vec3(-0.35, 0.85, 0.42))));
+    // Crisp right-side studio strip
+    float box2 = smoothstep(0.74, 0.96, dot(r, normalize(vec3(0.85, 0.25, 0.45))));
+    // Subtle warm bottom bounce
+    float box3 = smoothstep(0.55, 0.95, dot(r, normalize(vec3(0.1, -0.85, 0.5))));
+    vec3 env = base
+      + vec3(1.0, 0.98, 0.95) * box1 * mix(1.45, 2.1, uDarkMode)
+      + vec3(0.88, 0.92, 1.0) * box2 * mix(0.85, 1.45, uDarkMode)
+      + vec3(0.55, 0.10, 0.14) * box3 * 0.32;
+    return env;
+  }
+
+  // PBR GGX Specular
+  float D_GGX(float NoH, float a) {
+    float a2 = a * a;
+    float f = (NoH * a2 - NoH) * NoH + 1.0;
+    return a2 / (3.14159265 * f * f + 1e-5);
+  }
+
+  vec3 renderPixel(vec2 fragCoord) {
+    vec2 uv = (fragCoord - 0.5 * uRes) / uRes.y;
+
+    // Telephoto studio camera (zero distortion)
+    vec3 ro = vec3(0.0, 0.0, uZoom);
+    vec3 rd = normalize(vec3(uv, -2.55));
+
+    // Clean, ultra-minimal studio cyclorama backdrop (warm Editorial paper OR deep obsidian)
+    float rDist = length(uv - vec2(uOffsetX * 0.22, 0.0));
+    vec3 lightBg = mix(vec3(0.955, 0.942, 0.922), vec3(0.865, 0.848, 0.822), smoothstep(0.0, 1.15, rDist));
+    vec3 darkBg  = mix(vec3(0.068, 0.070, 0.086), vec3(0.028, 0.030, 0.038), smoothstep(0.0, 1.15, rDist));
+    vec3 bgCol   = mix(lightBg, darkBg, uDarkMode);
+
+    // 1-tap studio softbox drop shadow on wall (zero bounding cutoff ring!)
+    float wallT = (-0.55 - ro.z) / rd.z;
+    vec3 wallPos = ro + rd * wallT;
+    vec3 shSample = wallPos + vec3(-0.14, 0.18, 0.55);
+    if (length(shSample - vec3(uOffsetX, 0.0, 0.0)) < 1.85) {
+      float dWall = mapWorld(shSample);
+      float softSh = smoothstep(-0.04, 0.26, dWall);
+      bgCol *= mix(mix(0.84, 0.45, uDarkMode), 1.0, softSh);
+    }
+
+    // Analytical bounding sphere check -> 0 raymarch steps on empty background!
+    vec2 sp = intersectSphere(ro, rd, vec3(uOffsetX, 0.0, 0.0), 1.24);
+    float t = max(0.0, sp.x);
+    bool hit = false;
+    if (sp.y > 0.0) {
+      for (int i = 0; i < 36; i++) {
+        vec3 p = ro + rd * t;
+        float d = mapWorld(p);
+        if (d < 0.0018) { hit = true; break; }
+        t += d * 0.96;
+        if (t > sp.y) break;
+      }
+    }
+
+    vec3 col = bgCol;
+    if (hit) {
+      vec3 pos = ro + rd * t;
+      vec3 mp  = toModel(pos);
+      vec3 N   = calcNormal(pos);
+      vec3 V   = -rd;
+      vec3 R   = reflect(-V, N);
+
+      float ao = calcAO(pos, N);
+
+      // =====================================================================
+      // SUBTLE THEMIS COLOR PATTERN DIRECTLY ON THE 3D SCULPTURE:
+      // Exact 1/3 Red (top) · 1/3 Black (middle) · 1/3 Red (bottom) = 2/3 Red, 1/3 Black!
+      // Energy-conserving satin-matte ceramic/lacquer PBR (ZERO pink washout, ZERO grey washout!)
+      // =====================================================================
+      float bandY = abs(mp.y);
+      float isRed = smoothstep(0.285, 0.315, bandY);
+
+      // Rich museum Themis crimson vs. deep velvet-satin obsidian black
+      vec3 redAlbedo   = vec3(0.46, 0.008, 0.016);
+      vec3 blackAlbedo = vec3(0.008, 0.009, 0.011);
+      vec3 albedo      = mix(blackAlbedo, redAlbedo, isRed);
+
+      // Energy-conserving Fresnel (F0 = 0.04 dielectric ceramic/satin lacquer)
+      float rough = mix(0.26, 0.30, isRed);
+      float F0 = 0.04;
+      float NoV = max(dot(N, V), 0.001);
+      float fresnel = F0 + (1.0 - F0) * pow(1.0 - NoV, 5.0);
+      float kD = 1.0 - fresnel;
+
+      // 3-Point Studio Lighting Rig
+      vec3 L1 = normalize(vec3(-0.55, 0.72, 0.65)); // Warm Key Softbox
+      vec3 L2 = normalize(vec3(0.75, 0.35, 0.45));  // Cool Fill Strip
+      vec3 L3 = normalize(vec3(0.15, -0.70, 0.55)); // Subtle Warm Bounce
+      vec3 Lrim = normalize(vec3(0.20, 0.50, -0.82)); // Crisp Back Rim
+
+      float sh1 = calcSoftShadow(pos + N * 0.006, L1, 0.02, 2.2, 6.0);
+
+      float diff1 = max(dot(N, L1), 0.0) * sh1;
+      float diff2 = max(dot(N, L2), 0.0);
+      float diff3 = max(dot(N, L3), 0.0);
+
+      // Subtle deep ruby subsurface warmth on crimson branches (stays crimson, never pink!)
+      float sss = pow(clamp(dot(N, -L1) * 0.5 + 0.5, 0.0, 1.0), 2.5) * isRed;
+      vec3 sssCol = vec3(0.32, 0.004, 0.010) * sss * (0.25 + 0.55 * ao);
+
+      // Refined satin GGX specular (tinted softly on crimson edges, razor-crisp on obsidian!)
+      vec3 H1 = normalize(L1 + V);
+      vec3 H2 = normalize(L2 + V);
+      float spec1 = D_GGX(max(dot(N, H1), 0.0), rough) * 0.14 * sh1;
+      float spec2 = D_GGX(max(dot(N, H2), 0.0), rough * 1.2) * 0.07;
+
+      // Crisp Fresnel rim light so the black center pops in 3D on both light & dark studios!
+      float rimMask = pow(1.0 - NoV, 3.6) * (0.35 + 0.65 * max(dot(N, Lrim), 0.0));
+      vec3 rimCol = mix(vec3(0.85, 0.88, 0.96), vec3(0.95, 0.32, 0.36), isRed) * rimMask * mix(0.32, 0.85, uDarkMode);
+
+      // Strictly Fresnel-weighted studio reflection (zero white veil on front faces!)
+      vec3 envRefl = sampleStudioEnv(R) * fresnel * (0.35 + 0.65 * ao);
+
+      vec3 diffuse = albedo * kD * (
+        vec3(1.12, 1.06, 1.00) * diff1 * 1.65 +
+        vec3(0.82, 0.88, 1.00) * diff2 * 0.55 +
+        vec3(0.95, 0.60, 0.55) * diff3 * 0.25 +
+        mix(vec3(0.24, 0.22, 0.21), vec3(0.10, 0.11, 0.13), uDarkMode) * ao
+      );
+
+      vec3 specTint = mix(vec3(0.95, 0.97, 1.0), vec3(1.0, 0.86, 0.86), isRed);
+      vec3 specular = specTint * (spec1 + spec2) * (0.4 + 0.6 * ao);
+
+      col = diffuse + sssCol + specular + envRefl * mix(0.55, 0.72, uDarkMode) + rimCol;
+    }
+
+    // ACES Filmic Tone Mapping + sRGB Gamma + micro-dither (eliminates 8-bit bg banding)
+    col = (col * (2.51 * col + 0.03)) / (col * (2.43 * col + 0.59) + 0.14);
+    col = pow(clamp(col, 0.0, 1.0), vec3(1.0 / 2.2));
+    float dither = (fract(sin(dot(fragCoord, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) / 255.0;
+    return clamp(col + dither, 0.0, 1.0);
+  }
+
+  void main() {
+    outColor = vec4(renderPixel(gl_FragCoord.xy), 1.0);
+  }`;
+
+  function compile(type, src) {
+    const sh = gl.createShader(type);
+    gl.shaderSource(sh, src);
+    gl.compileShader(sh);
+    if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+      throw new Error(gl.getShaderInfoLog(sh));
+    }
+    return sh;
+  }
+
+  const prog = gl.createProgram();
+  gl.attachShader(prog, compile(gl.VERTEX_SHADER, vertSrc));
+  gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, fragSrc));
+  gl.linkProgram(prog);
+  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
+  gl.useProgram(prog);
+
+  const vbo = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, -1,1, 1,1]), gl.STATIC_DRAW);
+  const loc = gl.getAttribLocation(prog, 'aPos');
+  gl.enableVertexAttribArray(loc);
+  gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+
+  const U = {
+    res: gl.getUniformLocation(prog, 'uRes'),
+    time: gl.getUniformLocation(prog, 'uTime'),
+    yaw: gl.getUniformLocation(prog, 'uYaw'),
+    pitch: gl.getUniformLocation(prog, 'uPitch'),
+    zoom: gl.getUniformLocation(prog, 'uZoom'),
+    offsetX: gl.getUniformLocation(prog, 'uOffsetX'),
+    darkMode: gl.getUniformLocation(prog, 'uDarkMode')
+  };
+  gl.uniform1i(gl.getUniformLocation(prog, 'uSegCount'), SEGS.length);
+  gl.uniform1i(gl.getUniformLocation(prog, 'uBulbCount'), BULBS.length);
+  gl.uniform4fv(gl.getUniformLocation(prog, 'uSegA'), segAData);
+  gl.uniform4fv(gl.getUniformLocation(prog, 'uSegB'), segBData);
+  gl.uniform4fv(gl.getUniformLocation(prog, 'uBulb'), bulbData);
+
+  let targetYaw = IS_BANNER ? 0.14 : 0.18;
+  let targetPitch = IS_BANNER ? -0.06 : -0.08;
+  let curYaw = targetYaw, curPitch = targetPitch;
+  let targetZoom = 5.95, curZoom = targetZoom;
+  let targetOffsetX = -1.02, curOffsetX = targetOffsetX;
+  let darkMode = START_DARK ? 1.0 : 0.0;
+  let curDark = darkMode;
+
+  function resize() {
+    const dpr = IS_BANNER ? Math.min(window.devicePixelRatio || 1, 2) : Math.min(window.devicePixelRatio || 1, 1.5);
+    canvas.width = Math.round(window.innerWidth * dpr);
+    canvas.height = Math.round(window.innerHeight * dpr);
+    gl.viewport(0, 0, canvas.width, canvas.height);
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  let dragging = false, lx = 0, ly = 0;
+  canvas.addEventListener('pointerdown', (e) => {
+    if (IS_BANNER) return;
+    dragging = true; lx = e.clientX; ly = e.clientY;
+    canvas.setPointerCapture(e.pointerId);
+  });
+  canvas.addEventListener('pointermove', (e) => {
+    if (!dragging) return;
+    targetYaw += (e.clientX - lx) * 0.007;
+    targetPitch = Math.max(-1.2, Math.min(1.2, targetPitch + (e.clientY - ly) * 0.007));
+    lx = e.clientX; ly = e.clientY;
+  });
+  canvas.addEventListener('pointerup', () => { dragging = false; });
+  canvas.addEventListener('wheel', (e) => {
+    if (IS_BANNER) return;
+    e.preventDefault();
+    targetZoom = Math.max(3.2, Math.min(9.5, targetZoom + e.deltaY * 0.0035));
+  }, { passive: false });
+
+  const btnBanner = document.getElementById('btn-banner');
+  const btnCenter = document.getElementById('btn-center');
+  const btnTheme = document.getElementById('btn-theme');
+  const btnText = document.getElementById('btn-text');
+  const btnExport = document.getElementById('btn-export');
+
+  btnBanner.onclick = () => {
+    btnBanner.classList.add('active'); btnCenter.classList.remove('active');
+    targetOffsetX = -1.02; targetYaw = 0.14; targetPitch = -0.06; targetZoom = 5.95;
+    document.body.classList.remove('hide-text'); btnText.classList.add('active');
+  };
+  btnCenter.onclick = () => {
+    btnCenter.classList.add('active'); btnBanner.classList.remove('active');
+    targetOffsetX = 0.0; targetYaw = 0.35; targetPitch = -0.14; targetZoom = 4.65;
+    document.body.classList.add('hide-text'); btnText.classList.remove('active');
+  };
+  btnTheme.onclick = () => {
+    darkMode = darkMode > 0.5 ? 0.0 : 1.0;
+    document.body.classList.toggle('dark-studio', darkMode > 0.5);
+    btnTheme.textContent = darkMode > 0.5 ? 'Light Studio' : 'Dark Studio';
+    btnTheme.classList.toggle('active', darkMode > 0.5);
+  };
+  btnText.onclick = () => {
+    const h = document.body.classList.toggle('hide-text');
+    btnText.classList.toggle('active', !h);
+  };
+  btnExport.onclick = () => {
+    draw(0);
+    const a = document.createElement('a');
+    a.download = 'themisynapse-3d-sdf.png';
+    a.href = canvas.toDataURL('image/png');
+    a.click();
+  };
+
+  function draw(t) {
+    curYaw += (targetYaw - curYaw) * 0.12;
+    curPitch += (targetPitch - curPitch) * 0.12;
+    curZoom += (targetZoom - curZoom) * 0.12;
+    curOffsetX += (targetOffsetX - curOffsetX) * 0.12;
+    curDark += (darkMode - curDark) * 0.12;
+
+    gl.uniform2f(U.res, canvas.width, canvas.height);
+    gl.uniform1f(U.time, t);
+    gl.uniform1f(U.yaw, IS_BANNER ? targetYaw : curYaw);
+    gl.uniform1f(U.pitch, IS_BANNER ? targetPitch : curPitch);
+    gl.uniform1f(U.zoom, IS_BANNER ? targetZoom : curZoom);
+    gl.uniform1f(U.offsetX, IS_BANNER ? targetOffsetX : curOffsetX);
+    gl.uniform1f(U.darkMode, IS_BANNER ? darkMode : curDark);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  }
+
+  if (IS_BANNER) {
+    draw(0);
+    window.__THEMISYNAPSE_3D_READY__ = true;
+  } else {
+    const t0 = performance.now();
+    function loop(now) {
+      draw((now - t0) * 0.001);
+      requestAnimationFrame(loop);
+    }
+    requestAnimationFrame(loop);
+    window.__THEMISYNAPSE_3D_READY__ = true;
+  }
+})();
+</script>
+</body>
+</html>

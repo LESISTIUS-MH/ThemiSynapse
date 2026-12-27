@@ -1,0 +1,3 @@
+Voer `THEMISYNAPSE_BOOTSTRAP.md` volledig en autonoom uit op deze vakmap.
+Gebruik de 3 Master-lijsten in `references/` en de herbruikbare scripts in `tools/`.
+Werk stap per stap bij in `STATUS.md`, werk grote transcripties altijd in batches/subagents af, en pauzeer enkel op het Google Colab-moment.

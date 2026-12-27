@@ -1,0 +1,33 @@
+# Python & OS
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.DS_Store
+Thumbs.db
+
+# Privacy & Copyright Isolation (NEVER commit private university course materials!)
+INBOX/
+audio/
+cursus/
+transcripts/
+transcripts_clean/
+werkcolleges/
+vorige_examens/
+wetgeving/
+*.mp3
+*.mp4
+*.m4a
+*.wav
+*.mkv
+*.webm
+*.pdf
+*.pptx
+*.docx
+*.zip
+.env
+.env.*
+STATUS.md
+00_SCOPE_EN_INVENTARIS.md
+00_RECHTSPRAAK_EN_WETGEVING_LIJST.md
+01_DECIMALE_INHOUDSTAFEL.md
